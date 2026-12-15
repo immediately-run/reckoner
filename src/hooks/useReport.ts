@@ -11,11 +11,13 @@ import type { ReportSession, SeedDocument } from '../app/reportSession.ts';
 import type { SandboxMount } from '@immediately-run/sdk';
 import type { TaskInput } from '@immediately-run/sdk/tasks';
 import type { Bindings } from '../report/render/bindings.ts';
+import { resolveWorkbookMount } from '../app/dispatch.ts';
+import { watchDocument } from '../document/watchDocument.ts';
 
 export type ReportState =
-  | { status: 'loading' }
-  | { status: 'error'; message: string }
-  | { status: 'ready'; session: ReportSession; bindings: Bindings; tick: number };
+  | { status: 'loading'; watching: boolean }
+  | { status: 'error'; message: string; watching: boolean }
+  | { status: 'ready'; session: ReportSession; bindings: Bindings; tick: number; watching: boolean };
 
 export interface ReportReload {
   /** Force a fresh session build (§4.4 of DOCUMENT_NAVIGATOR_SPEC): the session
@@ -39,13 +41,43 @@ export function useReport(
   const [reloadToken, setReloadToken] = useState(0);
   const reload = useCallback(() => setReloadToken((n) => n + 1), []);
 
+  // Match the session's workbook, but restart the watch only when its root changes.
+  const dispatch = resolveWorkbookMount(mounts, taskInput);
+  const dispatchKey = dispatch.ok ? dispatch.root : '';
+
+  // R3-766 (§4.4 amended): a dispatched workbook's files change out-of-band — watch the
+  // workbook mount and rebuild on change. One watch per dispatched root; a root change
+  // aborts the old watch via this effect's cleanup before the new one starts. The watch
+  // calls the existing `reload`, so the rebuild goes through the same session path.
+  // `watching` is only TRUE once the watch has DELIVERED an event (that is what proves the
+  // host relays to this mount) and has not gone unavailable — so a present-but-silent
+  // watch keeps the §4.4 fallback notice rather than suppressing it. Both signals are
+  // keyed by `dispatchKey` and set only from the watch's async callbacks.
+  const [watchUnavailableFor, setWatchUnavailableFor] = useState<string | null>(null);
+  const [watchLivenedFor, setWatchLivenedFor] = useState<string | null>(null);
+  useEffect(() => {
+    if (dispatchKey === '') return;
+    const controller = new AbortController();
+    watchDocument(
+      dispatchKey,
+      () => {
+        setWatchLivenedFor(dispatchKey);
+        reload();
+      },
+      {
+        signal: controller.signal,
+        onUnavailable: () => setWatchUnavailableFor(dispatchKey),
+      },
+    );
+    return () => controller.abort();
+  }, [dispatchKey, reload]);
+  const watching = dispatchKey !== '' && watchLivenedFor === dispatchKey && watchUnavailableFor !== dispatchKey;
+
   // Honest trigger story: the effect re-runs on ANY dep identity change — `mounts` is
   // a fresh array on every host mount event (useMounts copies the set), and `taskInput`
   // lands AFTER the delegation mount (the host's `task-input` delivery re-sends past
   // the callee's boot, site-main R3-754), so the input's arrival itself flips a dep and
-  // triggers the rebuild that carries it. (There was a derived `dispatchKey` memo here
-  // until the R3-768 rebase: post-R3-768 its only consumer was this deps array, which
-  // already holds the memo's own inputs — mutation-tested redundant, review round 3.)
+  // triggers the rebuild that carries it.
   useEffect(() => {
     let alive = true;
     buildReportSession(undefined, seed, mounts, taskInput)
@@ -65,7 +97,7 @@ export function useReport(
     [session],
   );
 
-  if (error !== null) return { status: 'error', message: error, reload };
-  if (session === null || bindings === null) return { status: 'loading', reload };
-  return { status: 'ready', session, bindings, tick, reload };
+  if (error !== null) return { status: 'error', message: error, reload, watching };
+  if (session === null || bindings === null) return { status: 'loading', reload, watching };
+  return { status: 'ready', session, bindings, tick, reload, watching };
 }
