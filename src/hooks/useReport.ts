@@ -1,16 +1,15 @@
-// The report hook (shell B + M2 live feed). Loads the bundled demo document, runs the engine
-// once, exposes the `Bindings` port to the view, and — once ready — starts a `FeedRuntime` that
-// streams the demo live feed into the engine and re-renders on every settled recompute. A widget
-// write and a feed frame both flow to the same re-render tick. Kept out of App.tsx (Fast-Refresh:
-// components file exports only components).
+// The report hook (shell B). Loads the bundled document, runs the engine once, exposes
+// the `Bindings` port to the view, and re-renders on a param write (widget) or a reload.
+// R3-768 removed the app-supplied live-feed runtimes (the demo tick and the usage rollups):
+// a bundled document is fully frozen, and a *dispatched* workbook's feeds are the
+// connector-realm's job (R3-769), never report-view wiring. Kept out of App.tsx
+// (Fast-Refresh: components file exports only components).
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { buildReportSession, sessionBindings } from '../app/reportSession.ts';
 import type { ReportSession, SeedDocument } from '../app/reportSession.ts';
 import type { SandboxMount } from '@immediately-run/sdk';
-import { demoLiveConnector, DEMO_FEED_NAME } from '../app/demoFeed.ts';
-import { usageFeedSpecs } from '../app/usageFeeds.ts';
-import { FeedRuntime } from '../feed/index.ts';
+import type { TaskInput } from '@immediately-run/sdk/tasks';
 import type { Bindings } from '../report/render/bindings.ts';
 import { resolveWorkbookMount } from '../app/dispatch.ts';
 import { watchDocument } from '../document/watchDocument.ts';
@@ -28,12 +27,11 @@ export interface ReportReload {
   reload: () => void;
 }
 
-const scheduleFlush = (fn: () => void): void => {
-  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(fn);
-  else setTimeout(fn, 16);
-};
-
-export function useReport(seed: SeedDocument, mounts: readonly SandboxMount[] = []): ReportState & ReportReload {
+export function useReport(
+  seed: SeedDocument,
+  mounts: readonly SandboxMount[] = [],
+  taskInput?: TaskInput | null,
+): ReportState & ReportReload {
   const [session, setSession] = useState<ReportSession | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
@@ -43,16 +41,12 @@ export function useReport(seed: SeedDocument, mounts: readonly SandboxMount[] = 
   const [reloadToken, setReloadToken] = useState(0);
   const reload = useCallback(() => setReloadToken((n) => n + 1), []);
 
-  // The resolution the current mount set implies ('' when not dispatched) — the effect
-  // key that rebuilds the session ONLY when the workbook appears/changes, never on an
-  // unrelated mount update mid-document.
-  const dispatchKey = useMemo(() => {
-    const r = resolveWorkbookMount(mounts);
-    return r.ok ? r.root : '';
-  }, [mounts]);
+  // Match the session's workbook, but restart the watch only when its root changes.
+  const dispatch = resolveWorkbookMount(mounts, taskInput);
+  const dispatchKey = dispatch.ok ? dispatch.root : '';
 
   // R3-766 (§4.4 amended): a dispatched workbook's files change out-of-band — watch the
-  // content mount and rebuild on change. One watch per dispatched root; a root change
+  // workbook mount and rebuild on change. One watch per dispatched root; a root change
   // aborts the old watch via this effect's cleanup before the new one starts. The watch
   // calls the existing `reload`, so the rebuild goes through the same session path.
   // `watching` is only TRUE once the watch has DELIVERED an event (that is what proves the
@@ -79,9 +73,14 @@ export function useReport(seed: SeedDocument, mounts: readonly SandboxMount[] = 
   }, [dispatchKey, reload]);
   const watching = dispatchKey !== '' && watchLivenedFor === dispatchKey && watchUnavailableFor !== dispatchKey;
 
+  // Honest trigger story: the effect re-runs on ANY dep identity change — `mounts` is
+  // a fresh array on every host mount event (useMounts copies the set), and `taskInput`
+  // lands AFTER the delegation mount (the host's `task-input` delivery re-sends past
+  // the callee's boot, site-main R3-754), so the input's arrival itself flips a dep and
+  // triggers the rebuild that carries it.
   useEffect(() => {
     let alive = true;
-    buildReportSession(undefined, seed, mounts)
+    buildReportSession(undefined, seed, mounts, taskInput)
       .then((s) => {
         if (alive) setSession(s);
       })
@@ -91,39 +90,7 @@ export function useReport(seed: SeedDocument, mounts: readonly SandboxMount[] = 
     return () => {
       alive = false;
     };
-  }, [seed, mounts, dispatchKey, reloadToken]);
-
-  // Start the demo live feed once the session is ready; stop it on unmount — but only
-  // for documents that read it (Meridian). Retention covers the demo's 30s windowed
-  // input with margin (buffer ≥ longest dependent window, §5.3).
-  useEffect(() => {
-    if (session === null || seed.demoFeed !== true || dispatchKey !== '') return;
-    const runtime = new FeedRuntime(
-      [{ name: DEMO_FEED_NAME, connector: demoLiveConnector(), tier: 'live', retention: { keepFor: '2m' } }],
-      {
-        engine: session.engine,
-        scheduleFlush,
-        onSettled: () => setTick((t) => t + 1),
-      },
-    );
-    runtime.start();
-    return () => runtime.stop();
-  }, [session, seed, dispatchKey]);
-
-  // The usage workbook's rollup feeds (R3-349): five polled rollups + the meta feed,
-  // fetched browser-direct from the first-party analysis endpoint via the host's
-  // `net:fetch`. Same lifecycle as the demo feed; a failed poll keeps the last snapshot
-  // and refreshes the meta feed's status row instead of erroring the report.
-  useEffect(() => {
-    if (session === null || seed.usageFeeds !== true || dispatchKey !== '') return;
-    const runtime = new FeedRuntime(usageFeedSpecs(), {
-      engine: session.engine,
-      scheduleFlush,
-      onSettled: () => setTick((t) => t + 1),
-    });
-    runtime.start();
-    return () => runtime.stop();
-  }, [session, seed, dispatchKey]);
+  }, [seed, mounts, taskInput, reloadToken]);
 
   const bindings = useMemo(
     () => (session === null ? null : sessionBindings(session, () => setTick((t) => t + 1))),

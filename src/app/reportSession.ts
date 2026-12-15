@@ -34,9 +34,8 @@ import { memoryReader } from './memoryReader.ts';
 import { fsReader } from '../document/fsReader.ts';
 import { resolveWorkbookMount } from './dispatch.ts';
 import type { SandboxMount } from '@immediately-run/sdk';
+import type { TaskInput } from '@immediately-run/sdk/tasks';
 import { MERIDIAN_SEED, type SeedDocument } from '../seed/seeds.ts';
-import { DEMO_FEED_NAME } from './demoFeed.ts';
-import { USAGE_FEED_NAMES } from './usageFeeds.ts';
 
 // Re-exported for existing import sites (the seeds themselves live in src/seed/seeds.ts).
 export { CALDERA_SEED, MERIDIAN_SEED } from '../seed/seeds.ts';
@@ -185,14 +184,17 @@ export async function buildReportSession(
   transport?: WorkerTransport,
   seed: SeedDocument = MERIDIAN_SEED,
   mounts: readonly SandboxMount[] = [],
+  taskInput?: TaskInput | null,
 ): Promise<ReportSession> {
   const t = transport ?? (await makeTransport());
 
   // The dispatched flow first: a workbook repo that arrived as a content mount
-  // (R3-172 repo-load dispatch) is read from the filesystem — plain files, the same
-  // `loadDocument` pipeline as the seed, no copy embedded in this app. Absent a
-  // dispatched mount, the bundled seed document (optionally `?doc=`-selected).
-  const dispatch = resolveWorkbookMount(mounts);
+  // (R3-172 repo-load dispatch) or as a task-delegated chroot (R3-754
+  // task-invocation shape, keyed on the task input) is read from the filesystem —
+  // plain files, the same `loadDocument` pipeline as the seed, no copy embedded in
+  // this app. Absent a dispatched mount, the bundled seed document (optionally
+  // `?doc=`-selected).
+  const dispatch = resolveWorkbookMount(mounts, taskInput);
   const loaded =
     dispatch.ok
       ? await loadDocument(fsReader(), dispatch.root)
@@ -237,19 +239,10 @@ export async function buildReportSession(
     }
   }
 
-  // Cross-reference validation: the demo feed is app-supplied runtime infra, not a document
-  // feed, so it counts as available here (and only here — a document-internal check, like
-  // fixture provenance, would rightly not see it) — but only for the seed document that
-  // reads it; a dispatched workbook never does.
-  // The app-supplied runtime feeds this seed reads (absent on a dispatched mount:
-  // a mounted workbook's feeds are its own, never the bundled seed's).
-  const runtimeFeeds = dispatch.ok
-    ? []
-    : seed.demoFeed === true
-      ? [DEMO_FEED_NAME]
-      : seed.usageFeeds === true
-        ? [...USAGE_FEED_NAMES]
-        : [];
+  // Cross-reference validation: a bundled seed reads no app-supplied runtime feed
+  // (R3-768), so the feed universe a mounted/dispatched workbook sees is its own —
+  // the declared `feeds/*.feed.json` set — and a bundled seed's is empty.
+  const runtimeFeeds: string[] = [];
   const diagnostics = [
     ...loaded.diagnostics,
     ...templateDiagnostics,

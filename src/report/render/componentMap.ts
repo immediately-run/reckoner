@@ -9,6 +9,7 @@ import Kpi from './components/Kpi.tsx';
 import Chart from './components/Chart.tsx';
 import Table from './components/Table.tsx';
 import GeoMap from './components/GeoMap.tsx';
+import Flow from './components/Flow.tsx';
 import Facets from './components/Facets.tsx';
 import Callout from './components/Callout.tsx';
 import Value from './components/Value.tsx';
@@ -17,6 +18,7 @@ import Section from './components/Section.tsx';
 import Row from './components/Row.tsx';
 import ShowAbove from './components/ShowAbove.tsx';
 import ShowBelow from './components/ShowBelow.tsx';
+import ShowWhen from './components/ShowWhen.tsx';
 import Params from './components/Params.tsx';
 import FormulaIndex from './components/FormulaIndex.tsx';
 import TestIndex from './components/TestIndex.tsx';
@@ -34,6 +36,7 @@ export const componentMap: Record<string, NodeComponent> = {
   Chart,
   Table,
   Map: GeoMap,
+  Flow,
   Facets,
   Callout,
   Value,
@@ -42,6 +45,7 @@ export const componentMap: Record<string, NodeComponent> = {
   Row,
   ShowAbove,
   ShowBelow,
+  ShowWhen,
   Params,
   FormulaIndex,
   TestIndex,
