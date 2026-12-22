@@ -6,7 +6,7 @@
 // for; everything else is the real hook). G-DN-B2/B5's unit halves; the
 // host-exercised halves run on the venue against the real gate.
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, createElement } from 'react';
+import { act, createElement, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { useEditFile } from './useEditFile.ts';
 import type { SandboxMount } from '@immediately-run/sdk';
@@ -31,18 +31,23 @@ interface Probe {
 let probe: Probe | null = null;
 let root: Root | null = null;
 
+function EditProbe({ mount }: { mount: SandboxMount | null }) {
+  const state = useEditFile(mount);
+  useEffect(() => {
+    probe = state;
+  }, [state]);
+  return null;
+}
+
+function renderMount(mount: SandboxMount | null): void {
+  act(() => root!.render(createElement(EditProbe, { mount })));
+}
+
 function renderHook(m: SandboxMount | null): void {
   const container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
-  act(() => {
-    root!.render(
-      createElement(() => {
-        probe = useEditFile(m);
-        return null;
-      }),
-    );
-  });
+  renderMount(m);
 }
 
 function unmount(): void {
@@ -59,6 +64,14 @@ async function edit(rel = 'worksheets/review.sheet.js'): Promise<void> {
   await act(async () => {
     probe?.onEdit(rel);
   });
+}
+
+function delaySave(): () => void {
+  let finish!: () => void;
+  invokeTask.mockReturnValue(new Promise<{ saved: boolean }>((resolve) => {
+    finish = () => resolve({ saved: true });
+  }));
+  return finish;
 }
 
 describe('useEditFile', () => {
@@ -104,6 +117,31 @@ describe('useEditFile', () => {
     expect(probe!.edited).toBe(true);
     expect(probe!.notice).toBeNull();
     act(() => probe!.clearStale());
+    expect(probe!.edited).toBe(false);
+    unmount();
+  });
+
+  it('does not carry a save result that follows a watched refresh into another workbook', async () => {
+    const finish = delaySave();
+    renderHook(mount({}));
+    await edit();
+    act(() => probe!.clearStale()); // the watched rebuild finishes before the editor closes
+    await act(async () => finish());
+
+    renderMount(mount({ id: 'content:o/other' }));
+    expect(probe!.edited).toBe(false);
+    renderMount(mount({}));
+    expect(probe!.edited).toBe(false);
+    unmount();
+  });
+
+  it('does not mark the new workbook stale when the previous editor closes late', async () => {
+    const finish = delaySave();
+    renderHook(mount({}));
+    await edit();
+
+    renderMount(mount({ path: '/mnt/other' }));
+    await act(async () => finish());
     expect(probe!.edited).toBe(false);
     unmount();
   });

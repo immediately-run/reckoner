@@ -57,8 +57,17 @@ export function useEditFile(mount: SandboxMount | null): EditFilePort {
   // mount state" without an effect resetting anything.
   const [latchedFor, setLatchedFor] = useState<string | null>(null);
   const [notice, setNotice] = useState<EditFileNotice>(null);
-  const [edited, setEdited] = useState(false);
+  const [workbook, setWorkbook] = useState(() => ({ id: mount?.id, path: mount?.path }));
+  const [editedFor, setEditedFor] = useState<typeof workbook | null>(null);
   const busy = useRef(false);
+
+  // An editor can close after a watched rebuild or after redispatch. Give each
+  // dispatch its own identity so a late save only marks the workbook it opened on,
+  // even when we switch away and back to the same mount.
+  if (workbook.id !== mount?.id || workbook.path !== mount?.path) {
+    setWorkbook({ id: mount?.id, path: mount?.path });
+  }
+  const edited = editedFor === workbook;
 
   const mountState = mount !== null ? `${mount.id ?? mount.path}|${mount.mode ?? ''}` : null;
   const latchActive = latchedFor !== null && latchedFor === mountState;
@@ -93,7 +102,7 @@ export function useEditFile(mount: SandboxMount | null): EditFilePort {
             file: capFile({ mountId: mount.id!, relPath }, { mode: 'rw' }),
           });
           if (result?.saved === true) {
-            setEdited(true); // §4.4 — the rendered report is now stale
+            setEditedFor(workbook);
             setNotice(null);
           } else {
             // The result-carried refusal (§4.2/DN-R1): a call that ignored the
@@ -118,10 +127,10 @@ export function useEditFile(mount: SandboxMount | null): EditFilePort {
         }
       })();
     },
-    [mount, writable],
+    [mount, workbook, writable],
   );
 
-  const clearStale = useCallback(() => setEdited(false), []);
+  const clearStale = useCallback(() => setEditedFor(null), []);
 
   return useMemo(
     () => ({ canEditPath, onEdit, notice, edited, clearStale }),
