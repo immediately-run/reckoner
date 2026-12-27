@@ -4,6 +4,7 @@
 // prose can contribute no markup or script. A full CommonMark parser is a deferred enrichment;
 // this covers report prose. Pure aside from producing elements.
 import type { ReactNode } from 'react';
+import ProseLink from './ProseLink.tsx';
 
 // --- inline: **bold**, *italic*, `code`, [text](url) ------------------------------
 function inline(text: string, keyBase: string): ReactNode[] {
@@ -19,13 +20,7 @@ function inline(text: string, keyBase: string): ReactNode[] {
     else if (m[4] !== undefined) out.push(<em key={key}>{m[4]}</em>);
     else if (m[6] !== undefined) out.push(<code key={key}>{m[6]}</code>);
     else if (m[8] !== undefined) {
-      const href = m[9];
-      const safe = /^(https?:|mailto:|#|\/)/i.test(href) ? href : '#';
-      out.push(
-        <a key={key} href={safe} rel="noreferrer noopener" target="_blank">
-          {m[8]}
-        </a>,
-      );
+      out.push(<ProseLink key={key} href={m[9]} label={m[8]} />);
     }
     last = re.lastIndex;
   }
