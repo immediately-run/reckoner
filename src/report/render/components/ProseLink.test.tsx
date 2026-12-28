@@ -46,16 +46,27 @@ describe('a link in prose', () => {
     expect(ask).toHaveBeenCalledWith('https://example.com/data');
   });
 
+  it('without a scheme is handed to the host as a complete address', async () => {
+    const link = (await render('[x](//example.com/data)')).querySelector('a')!;
+    click(link);
+    expect(link.getAttribute('href')).toBe('https://example.com/data');
+    expect(ask).toHaveBeenCalledWith('https://example.com/data');
+  });
+
   it.each([
-    ['unsupported', 1],
-    ['declined', 0],
-    ['forbidden', 0],
-  ])('after a `%s` refusal opens %i windows itself', async (code, windows) => {
+    ['unsupported', 1, 'x'],
+    ['declined', 0, 'x'],
+    ['forbidden', 0, 'x (https://example.com/)'],
+  ])('after a `%s` refusal opens %i windows itself and shows "%s"', async (code, windows, text) => {
     ask.mockRejectedValue(Object.assign(new Error('refused'), { code }));
     const open = vi.spyOn(window, 'open').mockReturnValue(null);
-    click((await render('[x](https://example.com/)')).querySelector('a')!);
-    await settle();
+    const prose = await render('[x](https://example.com/)');
+    await act(async () => {
+      click(prose.querySelector('a')!);
+      await settle();
+    });
     expect(open).toHaveBeenCalledTimes(windows);
+    expect(prose.textContent).toBe(text);
   });
 
   it.each(['https://immediately.run/spaces/s1', '/spaces/s1'])('to the host itself (%s) is a platform link', async (href) => {
@@ -65,16 +76,20 @@ describe('a link in prose', () => {
     expect(ask).not.toHaveBeenCalled();
   });
 
-  it.each(['http://example.com/data', 'https://user:secret@example.com/'])('the host will not open (%s) is text', async (href) => {
+  it.each(['http://example.com/data', 'https://user:secret@example.com/', 'https://immediately.run//example.com/x'])('the host will not open (%s) is text', async (href) => {
     const prose = await render(`see [the source](${href}).`);
     expect(prose.querySelector('a')).toBeNull();
     expect(prose.textContent).toBe(`see the source (${href}).`);
   });
 
-  it.each(['mailto:someone@example.com', '#totals'])('%s stays in the frame', async (href) => {
+  it.each([
+    ['#totals', null],
+    // Without a target it would replace the workbook with the browser's error page.
+    ['mailto:someone@example.com', '_blank'],
+  ])('%s has the target %s', async (href, target) => {
     const link = (await render(`[x](${href})`)).querySelector('a')!;
     expect(link.getAttribute('href')).toBe(href);
-    expect(link.getAttribute('target')).toBeNull();
+    expect(link.getAttribute('target')).toBe(target);
   });
 
   it('of any other kind is only its words', async () => {
