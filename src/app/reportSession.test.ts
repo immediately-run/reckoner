@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildReportSession, makeTransport, sessionBindings, xrefDiagnostics } from './reportSession.ts';
+import { buildReportSession, latestReportLoad, makeTransport, sessionBindings, xrefDiagnostics } from './reportSession.ts';
 import { CALDERA_SEED } from './reportSession.ts';
 import type { SeedDocument } from './reportSession.ts';
 import { inMemoryTransport } from '../engine/workerTransport.ts';
@@ -13,6 +13,19 @@ import { execSummary, mrrMovements } from '../seed/data.ts';
 // recomputes on a param write. Runs in Node with the real `ses` package (same as the engine
 // unit tests).
 describe('buildReportSession + sessionBindings', () => {
+  it('records each document load before the session is ready', async () => {
+    const before = latestReportLoad();
+    const first = buildReportSession(inMemoryTransport());
+    const firstVersion = latestReportLoad();
+    const second = buildReportSession(inMemoryTransport());
+    const secondVersion = latestReportLoad();
+    expect(firstVersion).toBeGreaterThan(before);
+    expect(secondVersion).toBeGreaterThan(firstVersion);
+    const [firstSession, secondSession] = await Promise.all([first, second]);
+    expect(firstSession.loadVersion).toBe(firstVersion);
+    expect(secondSession.loadVersion).toBe(secondVersion);
+  });
+
   it('loads the demo document, runs the engine, and parses the template', async () => {
     const session = await buildReportSession(inMemoryTransport());
     expect(session.title).toBe('Meridian — monthly review');

@@ -15,9 +15,11 @@ import type { LoadedDocument } from '../document/types.ts';
 
 const invokeTask = vi.fn();
 const readFile = vi.fn();
+let loadVersion = 0;
 const capFile = vi.fn((ref: unknown, opts: unknown) => ({ ref, opts, capped: true }));
 vi.mock('@immediately-run/sdk/tasks', () => ({ invokeTask: (...a: unknown[]) => invokeTask(...a), capFile: (ref: unknown, opts: unknown) => capFile(ref, opts) }));
 vi.mock('../document/fsReader.ts', () => ({ fsReader: () => ({ readFile }) }));
+vi.mock('../app/reportSession.ts', () => ({ latestReportLoad: () => loadVersion }));
 
 const mount = (over: Partial<SandboxMount>): SandboxMount =>
   ({ id: 'content:o/r', path: '/mnt/h', type: 'content', mode: 'rw', ...over }) as SandboxMount;
@@ -33,11 +35,14 @@ interface Probe {
 let probe: Probe | null = null;
 let root: Root | null = null;
 
-type RenderedDocument = Pick<LoadedDocument, 'root' | 'worksheets'>;
+type RenderedDocument = { loaded: Pick<LoadedDocument, 'root' | 'worksheets'>; loadVersion: number };
 
 const rendered = (source: string): RenderedDocument => ({
-  root: '/mnt/h',
-  worksheets: [{ path: 'worksheets/review.sheet.js', name: 'review', source }],
+  loaded: {
+    root: '/mnt/h',
+    worksheets: [{ path: 'worksheets/review.sheet.js', name: 'review', source }],
+  },
+  loadVersion,
 });
 
 function EditProbe({ mount, document }: { mount: SandboxMount | null; document?: RenderedDocument }) {
@@ -65,6 +70,7 @@ function unmount(): void {
 }
 
 beforeEach(() => {
+  loadVersion = 0;
   invokeTask.mockReset();
   capFile.mockClear();
   readFile.mockReset();
@@ -166,14 +172,30 @@ describe('useEditFile', () => {
     unmount();
   });
 
-  it('keeps the reload fallback without an error notice when the saved source cannot be read', async () => {
+  it('keeps the fallback after a failed verification until a post-save load reads the worksheet', async () => {
+    const finish = delaySave();
     renderHook(mount({}), rendered('before'));
-    invokeTask.mockResolvedValue({ saved: true });
     await edit();
-    renderMount(mount({}), rendered('after'));
+    loadVersion++;
+    const inFlight = rendered('before');
+    await act(async () => finish());
     expect(readFile).toHaveBeenCalledOnce();
     expect(probe!.edited).toBe(true);
     expect(probe!.notice).toBeNull();
+
+    renderMount(mount({}), inFlight);
+    expect(probe!.edited).toBe(true);
+
+    loadVersion++;
+    const missingWorksheet = rendered('');
+    missingWorksheet.loaded.worksheets = [];
+    renderMount(mount({}), missingWorksheet);
+    expect(probe!.edited).toBe(true);
+
+    loadVersion++;
+    renderMount(mount({}), rendered('saved'));
+    expect(probe!.edited).toBe(false);
+    expect(readFile).toHaveBeenCalledOnce();
     unmount();
   });
 

@@ -53,7 +53,7 @@ function App() {
   // seed flow and on any non-`rw` mount.
   const dispatch = resolveWorkbookMount(mounts, taskInput);
   const watchedSession = report.status === 'ready' ? report.session : null;
-  const editFile = useEditFile(dispatch.ok ? dispatch.mount : null, watchedSession?.loaded);
+  const editFile = useEditFile(dispatch.ok ? dispatch.mount : null, watchedSession ?? undefined);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [inspected, setInspected] = useState<string | null>(null);
   // R3-766 (§4.4): useEditFile acknowledges saves against the rendered document,

@@ -25,6 +25,7 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import type { SandboxMount } from '@immediately-run/sdk';
 import { validDocumentRelPath } from '../app/documentPaths.ts';
+import { latestReportLoad } from '../app/reportSession.ts';
 import { isNoHostTransport } from '../app/sdkTransportError.ts';
 import { fsReader } from '../document/fsReader.ts';
 import type { LoadedDocument } from '../document/types.ts';
@@ -52,7 +53,7 @@ export interface EditFilePort {
 
 export function useEditFile(
   mount: SandboxMount | null,
-  rendered?: Pick<LoadedDocument, 'root' | 'worksheets'>,
+  rendered?: { loaded: Pick<LoadedDocument, 'root' | 'worksheets'>; loadVersion: number },
 ): EditFilePort {
   // The latch: the mount-state identity that last drew `forbidden`/a result-carried
   // refusal. It is active ONLY while that identity IS the current mount state — a
@@ -66,6 +67,7 @@ export function useEditFile(
     workbook: typeof workbook;
     path: string;
     source: string | undefined;
+    loadAtSave: number;
   }[]>([]);
   const busy = useRef(false);
 
@@ -75,11 +77,13 @@ export function useEditFile(
   if (workbook.id !== mount?.id || workbook.path !== mount?.path) {
     setWorkbook({ id: mount?.id, path: mount?.path });
   }
-  const worksheets = rendered?.root === mount?.path ? rendered?.worksheets : undefined;
+  const current = rendered?.loaded.root === mount?.path ? rendered : undefined;
+  const worksheets = current?.loaded.worksheets;
   // The editor only returns `saved: true`, potentially long after the write.
-  // A new session alone is not proof: it may have read the file before that save.
-  const uncovered = pendingSaves.filter((save) => save.workbook === workbook && !(
-    save.source !== undefined && worksheets?.some((w) => w.path === save.path && w.source === save.source)
+  // An in-flight load may have read before the save, so it needs matching bytes.
+  // A later load that reads this worksheet covers the save even if verification failed.
+  const uncovered = pendingSaves.filter((save) => save.workbook === workbook && !current?.loaded.worksheets.some(
+    (w) => w.path === save.path && (w.source === save.source || current.loadVersion > save.loadAtSave),
   ));
   if (uncovered.length !== pendingSaves.length) setPendingSaves(uncovered);
   const edited = uncovered.length > 0;
@@ -117,6 +121,7 @@ export function useEditFile(
             file: capFile({ mountId: mount.id!, relPath }, { mode: 'rw' }),
           });
           if (result?.saved === true) {
+            const loadAtSave = latestReportLoad();
             let source: string | undefined;
             if (worksheets?.some((w) => w.path === relPath)) {
               try {
@@ -127,7 +132,7 @@ export function useEditFile(
             }
             setPendingSaves((saves) => [
               ...saves.filter((save) => save.workbook !== workbook || save.path !== relPath),
-              { workbook, path: relPath, source },
+              { workbook, path: relPath, source, loadAtSave },
             ]);
             setNotice(null);
           } else {
