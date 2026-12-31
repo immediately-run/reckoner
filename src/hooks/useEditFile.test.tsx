@@ -2,20 +2,22 @@
 // The edit door's stateful half (DOCUMENT_NAVIGATOR_SPEC §4, R3-447): writability by
 // the positive `rw` check, both refusal channels with the latch, the silent cases,
 // and the staleness signal — driven through the real hook over a mounted probe, with
-// ONLY the SDK's tasks module mocked (its dynamic import is the seam §4.1 exists
-// for; everything else is the real hook). G-DN-B2/B5's unit halves; the
+// the SDK task and filesystem boundary mocked. G-DN-B2/B5's unit halves; the
 // host-exercised halves run on the venue against the real gate.
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, createElement, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { useEditFile } from './useEditFile.ts';
 import type { SandboxMount } from '@immediately-run/sdk';
+import type { LoadedDocument } from '../document/types.ts';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const invokeTask = vi.fn();
+const readFile = vi.fn();
 const capFile = vi.fn((ref: unknown, opts: unknown) => ({ ref, opts, capped: true }));
 vi.mock('@immediately-run/sdk/tasks', () => ({ invokeTask: (...a: unknown[]) => invokeTask(...a), capFile: (ref: unknown, opts: unknown) => capFile(ref, opts) }));
+vi.mock('../document/fsReader.ts', () => ({ fsReader: () => ({ readFile }) }));
 
 const mount = (over: Partial<SandboxMount>): SandboxMount =>
   ({ id: 'content:o/r', path: '/mnt/h', type: 'content', mode: 'rw', ...over }) as SandboxMount;
@@ -31,23 +33,30 @@ interface Probe {
 let probe: Probe | null = null;
 let root: Root | null = null;
 
-function EditProbe({ mount }: { mount: SandboxMount | null }) {
-  const state = useEditFile(mount);
+type RenderedDocument = Pick<LoadedDocument, 'root' | 'worksheets'>;
+
+const rendered = (source: string): RenderedDocument => ({
+  root: '/mnt/h',
+  worksheets: [{ path: 'worksheets/review.sheet.js', name: 'review', source }],
+});
+
+function EditProbe({ mount, document }: { mount: SandboxMount | null; document?: RenderedDocument }) {
+  const state = useEditFile(mount, document);
   useEffect(() => {
     probe = state;
   }, [state]);
   return null;
 }
 
-function renderMount(mount: SandboxMount | null): void {
-  act(() => root!.render(createElement(EditProbe, { mount })));
+function renderMount(mount: SandboxMount | null, document?: RenderedDocument): void {
+  act(() => root!.render(createElement(EditProbe, { mount, document })));
 }
 
-function renderHook(m: SandboxMount | null): void {
+function renderHook(m: SandboxMount | null, snapshot?: RenderedDocument): void {
   const container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
-  renderMount(m);
+  renderMount(m, snapshot);
 }
 
 function unmount(): void {
@@ -58,6 +67,8 @@ function unmount(): void {
 beforeEach(() => {
   invokeTask.mockReset();
   capFile.mockClear();
+  readFile.mockReset();
+  readFile.mockRejectedValue(new Error('file unavailable'));
 });
 
 async function edit(rel = 'worksheets/review.sheet.js'): Promise<void> {
@@ -121,17 +132,48 @@ describe('useEditFile', () => {
     unmount();
   });
 
-  it('does not carry a save result that follows a watched refresh into another workbook', async () => {
+  it('does not mark a rendered save stale when the editor closes after the watched rebuild', async () => {
     const finish = delaySave();
-    renderHook(mount({}));
+    renderHook(mount({}), rendered('before'));
     await edit();
-    act(() => probe!.clearStale()); // the watched rebuild finishes before the editor closes
+    readFile.mockResolvedValue('saved');
+    renderMount(mount({}), rendered('saved'));
     await act(async () => finish());
+    expect(probe!.edited).toBe(false);
+    expect(readFile).toHaveBeenCalledWith('/mnt/h/worksheets/review.sheet.js');
 
     renderMount(mount({ id: 'content:o/other' }));
     expect(probe!.edited).toBe(false);
     renderMount(mount({}));
     expect(probe!.edited).toBe(false);
+    unmount();
+  });
+
+  it.each([true, false])('keeps the reload fallback for an older snapshot (rebuild first: %s)', async (rebuildFirst) => {
+    const finish = delaySave();
+    renderHook(mount({}), rendered('before'));
+    await edit();
+    if (rebuildFirst) renderMount(mount({}), rendered('before'));
+    readFile.mockResolvedValue('saved');
+    await act(async () => finish());
+    if (!rebuildFirst) renderMount(mount({}), rendered('before'));
+    expect(probe!.edited).toBe(true);
+
+    renderMount(mount({}), rendered('saved'));
+    expect(probe!.edited).toBe(false);
+    renderMount(mount({}), rendered('later change'));
+    expect(probe!.edited).toBe(false); // an acknowledged edit cannot latch again
+    unmount();
+  });
+
+  it('keeps the reload fallback without an error notice when the saved source cannot be read', async () => {
+    renderHook(mount({}), rendered('before'));
+    invokeTask.mockResolvedValue({ saved: true });
+    await edit();
+    renderMount(mount({}), rendered('after'));
+    expect(readFile).toHaveBeenCalledOnce();
+    expect(probe!.edited).toBe(true);
+    expect(probe!.notice).toBeNull();
     unmount();
   });
 
