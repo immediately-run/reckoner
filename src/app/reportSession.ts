@@ -43,6 +43,12 @@ export type { SeedDocument } from '../seed/seeds.ts';
 
 const EXTERNAL_NAMESPACES = ['feeds.', 'fixtures.', 'static.', 'params.'];
 const TIERS: ReadonlySet<string> = new Set(['static', 'pulled', 'live']);
+let loadVersion = 0;
+
+/** The last load to start, including any build still in flight. */
+export function latestReportLoad(): number {
+  return loadVersion;
+}
 
 export interface ReportSession {
   engine: AsyncEngine;
@@ -70,6 +76,11 @@ export interface ReportSession {
   authorsNodes: TemplateNode[];
   /** True when `authorsNodes` came from a document file (an author took ownership). */
   authorsFromDocument: boolean;
+}
+
+export interface LoadedReportSession extends ReportSession {
+  /** Order in which this session began reading the document, not when it finished. */
+  loadVersion: number;
 }
 
 function normTier(tag: string | undefined): Tier {
@@ -185,7 +196,7 @@ export async function buildReportSession(
   seed: SeedDocument = MERIDIAN_SEED,
   mounts: readonly SandboxMount[] = [],
   taskInput?: TaskInput | null,
-): Promise<ReportSession> {
+): Promise<LoadedReportSession> {
   const t = transport ?? (await makeTransport());
 
   // The dispatched flow first: a workbook repo that arrived as a content mount
@@ -195,6 +206,7 @@ export async function buildReportSession(
   // this app. Absent a dispatched mount, the bundled seed document (optionally
   // `?doc=`-selected).
   const dispatch = resolveWorkbookMount(mounts, taskInput);
+  const version = ++loadVersion;
   const loaded =
     dispatch.ok
       ? await loadDocument(fsReader(), dispatch.root)
@@ -253,6 +265,7 @@ export async function buildReportSession(
 
   return {
     engine,
+    loadVersion: version,
     externals,
     paramRefs,
     nodes,

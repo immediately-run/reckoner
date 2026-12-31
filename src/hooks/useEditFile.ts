@@ -19,14 +19,16 @@
 //     refusal. `cancelled` is silent; `forbidden` and the result-carried refusal
 //     draw one plain message and LATCH the door off for that mount state, so a
 //     stale grant cannot produce repeated dead clicks; anything else names its code.
-//   • THE STALENESS SIGNAL (§4.4/DN-R11): a successful edit flips `edited`, which
-//     App answers with the document-changed notice — the session reads the
-//     document once, so the rendered report is stale the moment a save lands.
+//   • THE STALENESS SIGNAL (§4.4/DN-R11): `edited` tracks saves not yet covered by
+//     the rendered report, so App can offer a manual reload if watching fails.
 
 import { useCallback, useMemo, useRef, useState } from 'react';
 import type { SandboxMount } from '@immediately-run/sdk';
 import { validDocumentRelPath } from '../app/documentPaths.ts';
+import { latestReportLoad } from '../app/reportSession.ts';
 import { isNoHostTransport } from '../app/sdkTransportError.ts';
+import { fsReader } from '../document/fsReader.ts';
+import type { LoadedDocument } from '../document/types.ts';
 
 /** The plain refusal copy — one line, no code, no `EROFS` prose, no stack (§4.2). */
 const REFUSED_MESSAGE = 'This document can’t be edited here.';
@@ -49,7 +51,10 @@ export interface EditFilePort {
   clearStale: () => void;
 }
 
-export function useEditFile(mount: SandboxMount | null): EditFilePort {
+export function useEditFile(
+  mount: SandboxMount | null,
+  rendered?: { loaded: Pick<LoadedDocument, 'root' | 'worksheets'>; loadVersion: number },
+): EditFilePort {
   // The latch: the mount-state identity that last drew `forbidden`/a result-carried
   // refusal. It is active ONLY while that identity IS the current mount state — a
   // re-grant, a role change or a re-dispatch re-arms the door BY DERIVATION (the
@@ -57,8 +62,31 @@ export function useEditFile(mount: SandboxMount | null): EditFilePort {
   // mount state" without an effect resetting anything.
   const [latchedFor, setLatchedFor] = useState<string | null>(null);
   const [notice, setNotice] = useState<EditFileNotice>(null);
-  const [edited, setEdited] = useState(false);
+  const [workbook, setWorkbook] = useState(() => ({ id: mount?.id, path: mount?.path }));
+  const [pendingSaves, setPendingSaves] = useState<{
+    workbook: typeof workbook;
+    path: string;
+    source: string | undefined;
+    loadAtSave: number;
+  }[]>([]);
   const busy = useRef(false);
+
+  // An editor can close after a watched rebuild or after redispatch. Give each
+  // dispatch its own identity so a late save only marks the workbook it opened on,
+  // even when we switch away and back to the same mount.
+  if (workbook.id !== mount?.id || workbook.path !== mount?.path) {
+    setWorkbook({ id: mount?.id, path: mount?.path });
+  }
+  const current = rendered?.loaded.root === mount?.path ? rendered : undefined;
+  const worksheets = current?.loaded.worksheets;
+  // The editor only returns `saved: true`, potentially long after the write.
+  // An in-flight load may have read before the save, so it needs matching bytes.
+  // A later load that reads this worksheet covers the save even if verification failed.
+  const uncovered = pendingSaves.filter((save) => save.workbook === workbook && !current?.loaded.worksheets.some(
+    (w) => w.path === save.path && (w.source === save.source || current.loadVersion > save.loadAtSave),
+  ));
+  if (uncovered.length !== pendingSaves.length) setPendingSaves(uncovered);
+  const edited = uncovered.length > 0;
 
   const mountState = mount !== null ? `${mount.id ?? mount.path}|${mount.mode ?? ''}` : null;
   const latchActive = latchedFor !== null && latchedFor === mountState;
@@ -93,7 +121,19 @@ export function useEditFile(mount: SandboxMount | null): EditFilePort {
             file: capFile({ mountId: mount.id!, relPath }, { mode: 'rw' }),
           });
           if (result?.saved === true) {
-            setEdited(true); // §4.4 — the rendered report is now stale
+            const loadAtSave = latestReportLoad();
+            let source: string | undefined;
+            if (worksheets?.some((w) => w.path === relPath)) {
+              try {
+                source = await fsReader().readFile(`${mount.path.replace(/\/+$/, '')}/${relPath}`);
+              } catch {
+                // No proof of coverage; retain the manual reload fallback.
+              }
+            }
+            setPendingSaves((saves) => [
+              ...saves.filter((save) => save.workbook !== workbook || save.path !== relPath),
+              { workbook, path: relPath, source, loadAtSave },
+            ]);
             setNotice(null);
           } else {
             // The result-carried refusal (§4.2/DN-R1): a call that ignored the
@@ -118,10 +158,10 @@ export function useEditFile(mount: SandboxMount | null): EditFilePort {
         }
       })();
     },
-    [mount, writable],
+    [mount, workbook, worksheets, writable],
   );
 
-  const clearStale = useCallback(() => setEdited(false), []);
+  const clearStale = useCallback(() => setPendingSaves([]), []);
 
   return useMemo(
     () => ({ canEditPath, onEdit, notice, edited, clearStale }),

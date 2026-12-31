@@ -52,16 +52,12 @@ function App() {
   // forms probed live; DOCUMENT_NAVIGATOR_STATUS.md). Absent (never disabled) in the
   // seed flow and on any non-`rw` mount.
   const dispatch = resolveWorkbookMount(mounts, taskInput);
-  const editFile = useEditFile(dispatch.ok ? dispatch.mount : null);
+  const watchedSession = report.status === 'ready' ? report.session : null;
+  const editFile = useEditFile(dispatch.ok ? dispatch.mount : null, watchedSession ?? undefined);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [inspected, setInspected] = useState<string | null>(null);
-  // R3-766 (§4.4): a save through Reckoner's own edit button also arrives as a watch
-  // event, so when the watch is live the report has already refreshed — the stale signal
-  // `editFile.edited` must be cleared the moment a watched rebuild completes, and the
-  // notice must not render for an already-refreshed report. Keyed on the READY session
-  // object (a new one lands on every rebuild), never on `edited` itself.
-  const watchedSession = report.status === 'ready' ? report.session : null;
-  const { clearStale } = editFile;
+  // R3-766 (§4.4): useEditFile acknowledges saves against the rendered document,
+  // independently of the refresh announcement (which is only for a live watch).
   // A watched rebuild replaces the report in place, so it must announce itself (R-IX-7)
   // — a short status line, cleared on the next tick, and never focused. `lastWatchedSession`
   // distinguishes a rebuild from the initial build (which must stay silent).
@@ -71,9 +67,8 @@ function App() {
     const prev = lastWatchedSession.current;
     lastWatchedSession.current = watchedSession;
     if (!report.watching || watchedSession === null || prev === null || prev === watchedSession) return;
-    clearStale();
     setRefreshNotice(true);
-  }, [report.watching, watchedSession, clearStale]);
+  }, [report.watching, watchedSession]);
   useEffect(() => {
     if (!refreshNotice) return;
     const id = setTimeout(() => setRefreshNotice(false), 0);

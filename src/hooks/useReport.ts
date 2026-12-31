@@ -7,7 +7,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { buildReportSession, sessionBindings } from '../app/reportSession.ts';
-import type { ReportSession, SeedDocument } from '../app/reportSession.ts';
+import type { LoadedReportSession, SeedDocument } from '../app/reportSession.ts';
 import type { SandboxMount } from '@immediately-run/sdk';
 import type { TaskInput } from '@immediately-run/sdk/tasks';
 import type { Bindings } from '../report/render/bindings.ts';
@@ -17,7 +17,7 @@ import { watchDocument } from '../document/watchDocument.ts';
 export type ReportState =
   | { status: 'loading'; watching: boolean }
   | { status: 'error'; message: string; watching: boolean }
-  | { status: 'ready'; session: ReportSession; bindings: Bindings; tick: number; watching: boolean };
+  | { status: 'ready'; session: LoadedReportSession; bindings: Bindings; tick: number; watching: boolean };
 
 export interface ReportReload {
   /** Force a fresh session build (§4.4 of DOCUMENT_NAVIGATOR_SPEC): the session
@@ -32,7 +32,7 @@ export function useReport(
   mounts: readonly SandboxMount[] = [],
   taskInput?: TaskInput | null,
 ): ReportState & ReportReload {
-  const [session, setSession] = useState<ReportSession | null>(null);
+  const [session, setSession] = useState<LoadedReportSession | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
   // The staleness answer's reload half (DOCUMENT_NAVIGATOR_SPEC §4.4): a counter the
